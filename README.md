@@ -1,6 +1,6 @@
-# Instagram connector for Claude
+# Instagram and Facebook Page connector for Claude
 
-Connect your Instagram business account to Claude. Once it's set up, you can ask Claude about your Instagram in a normal chat: which comments still need a reply, how last week's posts did, what people are asking in your DMs. Claude can draft replies and get posts ready, and nothing goes out until you say yes.
+Connect your Instagram business account and Facebook Page to Claude. Once it's set up, you can ask Claude about your Instagram in a normal chat: which comments still need a reply, how last week's posts did, what people are asking in your DMs. Claude can draft replies and get posts ready, and nothing goes out until you say yes.
 
 It runs on your own accounts (your Meta app, your Render server, your Claude), so your data stays yours. It uses Meta's official Instagram API.
 
@@ -24,6 +24,14 @@ A free template from [AI with Soul](https://aiwithsoul.com.au). The easiest way 
 | `prepare_post` | Gets an image, reel or carousel ready from public https links. Nothing is visible yet |
 | `check_post_ready` | Whether a prepared post, especially a video, has finished processing |
 | `publish_post` | Puts a prepared post live (only if `ALLOW_PUBLISHING` is `true`) |
+| `fb_get_page_posts` | Facebook Page: recent posts with reactions, comments and shares |
+| `fb_get_post_comments` | Facebook Page: comments on one post, with replies |
+| `fb_find_unanswered_comments` | Facebook Page: comments the Page hasn't replied to yet |
+| `fb_get_page_insights` | Facebook Page: reach, engagements, Page views, follows and unfollows (skips any number Meta has retired) |
+| `fb_list_messenger_conversations` | Facebook Messenger threads with the latest messages (read one with `get_dm_conversation`) |
+| `fb_reply_to_comment` | Facebook Page: public reply (only if `ALLOW_SENDING` is `true`) |
+| `fb_send_messenger_reply` | Messenger reply within 24 hours (only if `ALLOW_SENDING` is `true`) |
+| `fb_publish_post` | Facebook Page post, publishes straight away (only if `ALLOW_PUBLISHING` is `true`) |
 
 ## Settings (environment variables in Render)
 
@@ -38,11 +46,11 @@ A free template from [AI with Soul](https://aiwithsoul.com.au). The easiest way 
 ## Setup in short
 
 1. Instagram professional account (Business or Creator), linked to a Facebook Page.
-2. Create a Meta developer app (type *Business*). In the Graph API Explorer, generate a user token with these permissions: `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, `business_management`, `instagram_basic`, `instagram_manage_insights`, `instagram_manage_comments`, `instagram_manage_messages`, `instagram_content_publish`. Then run `me/accounts?fields=name,access_token` and copy your Page's `access_token`.
+2. Create a Meta developer app (type *Business*). In the Graph API Explorer, generate a user token with these permissions: `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, `business_management`, `instagram_basic`, `instagram_manage_insights`, `instagram_manage_comments`, `instagram_manage_messages`, `instagram_content_publish`. For the Facebook Page tools, also add: `pages_manage_posts`, `pages_manage_engagement`, `pages_read_user_content`, `pages_messaging`, `read_insights`. Then run `me/accounts?fields=name,access_token` and copy your Page's `access_token`.
 3. Copy this repo to your GitHub (*Use this template*).
 4. In Render: *New*, *Blueprint*, pick your repo. Paste the Page token as `IG_ACCESS_TOKEN`. Use the Starter plan (the free plan sleeps and Claude times out).
 5. Your connector address is `https://<your-service>.onrender.com/<MCP_SECRET>/mcp`. Find `MCP_SECRET` in Render under *Environment*.
-6. In Claude: *Settings*, *Connectors*, *Add custom connector*, paste the address. Set `reply_to_comment`, `send_dm_reply` and `publish_post` to *Needs approval*.
+6. In Claude: *Settings*, *Connectors*, *Add custom connector*, paste the address. Set `reply_to_comment`, `send_dm_reply`, `publish_post`, `fb_reply_to_comment`, `fb_send_messenger_reply` and `fb_publish_post` to *Needs approval*.
 
 ## Good to know
 

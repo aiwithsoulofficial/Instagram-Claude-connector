@@ -1,5 +1,5 @@
 """
-Instagram connector for Claude (remote MCP server).
+Instagram and Facebook Page connector for Claude (remote MCP server).
 
 A template from AI with Soul (aiwithsoul.com.au). MIT licence.
 
@@ -144,11 +144,13 @@ async def _own_username() -> str:
 mcp = FastMCP(
     name="Instagram",
     instructions=(
-        "Tools for the owner's Instagram account. Reading is always fine. "
-        "The two reply tools post publicly or message a real person as the account: "
+        "Tools for the owner's Instagram account and Facebook Page (Facebook tools start with fb_). "
+        "Reading is always fine. "
+        "The reply tools post publicly or message a real person as the account: "
         "only call them after the account owner has approved the exact wording in this conversation. "
         "Posting is two steps: prepare_post gets a post ready without publishing; show the account owner the "
-        "caption and media; call publish_post only after they say yes to that exact post."
+        "caption and media; call publish_post only after they say yes to that exact post. "
+        "Facebook Page posts publish in one step, so show the account owner the exact post before calling fb_publish_post."
     ),
     stateless_http=True,
     json_response=True,
@@ -429,7 +431,8 @@ async def list_dm_conversations(limit: int = 20) -> list[dict]:
 
 @mcp.tool(annotations=READ)
 async def get_dm_conversation(conversation_id: str, limit: int = 25) -> list[dict]:
-    """Messages in one DM thread, newest first. The sender's `id` is what send_dm_reply needs."""
+    """Messages in one DM thread (Instagram DM or Facebook Messenger), newest first. The sender's `id` is what
+    send_dm_reply (Instagram) or fb_send_messenger_reply (Facebook) needs."""
     limit = max(1, min(int(limit), 100))
     data = await graph(
         "GET",
@@ -438,7 +441,7 @@ async def get_dm_conversation(conversation_id: str, limit: int = 25) -> list[dic
     )
     return [
         {
-            "from": (m.get("from") or {}).get("username"),
+            "from": (m.get("from") or {}).get("username") or (m.get("from") or {}).get("name"),
             "from_id": (m.get("from") or {}).get("id"),
             "text": m.get("message"),
             "when": m.get("created_time"),
@@ -461,6 +464,215 @@ async def send_dm_reply(recipient_id: str, message: str) -> dict:
     data = await graph(
         "POST",
         f"{page_id}/messages",
+        json={"recipient": {"id": recipient_id}, "message": {"text": message}, "messaging_type": "RESPONSE"},
+    )
+    return {"sent": True, "message_id": data.get("message_id"), "text": message}
+
+
+# ---------- Facebook Page ----------
+
+def _shape_fb_comment(c: dict) -> dict:
+    return {
+        "comment_id": c.get("id"),
+        "from": (c.get("from") or {}).get("name"),
+        "from_id": (c.get("from") or {}).get("id"),
+        "text": c.get("message"),
+        "when": c.get("created_time"),
+        "replies": [
+            {"from": (r.get("from") or {}).get("name"), "from_id": (r.get("from") or {}).get("id"),
+             "text": r.get("message"), "when": r.get("created_time")}
+            for r in (c.get("comments") or {}).get("data", [])
+        ],
+    }
+
+
+@mcp.tool(annotations=READ)
+async def fb_get_page_posts(limit: int = 10) -> list[dict]:
+    """Recent posts on the Facebook Page: text, link, date, reaction, comment and share counts."""
+    limit = max(1, min(int(limit), 50))
+    data = await graph(
+        "GET",
+        f"{await _page_id()}/posts",
+        {
+            "fields": "id,message,created_time,permalink_url,shares,"
+                      "reactions.summary(true).limit(0),comments.summary(true).limit(0)",
+            "limit": limit,
+        },
+    )
+    return [
+        {
+            "post_id": p.get("id"),
+            "text": p.get("message"),
+            "when": p.get("created_time"),
+            "link": p.get("permalink_url"),
+            "reactions": ((p.get("reactions") or {}).get("summary") or {}).get("total_count"),
+            "comments": ((p.get("comments") or {}).get("summary") or {}).get("total_count"),
+            "shares": (p.get("shares") or {}).get("count", 0),
+        }
+        for p in data.get("data", [])
+    ]
+
+
+@mcp.tool(annotations=READ)
+async def fb_get_post_comments(post_id: str, limit: int = 50) -> list[dict]:
+    """Comments on one Facebook Page post, each with its replies."""
+    limit = max(1, min(int(limit), 100))
+    data = await graph(
+        "GET",
+        f"{post_id}/comments",
+        {"fields": "id,message,from,created_time,comments{id,message,from,created_time}", "limit": limit},
+    )
+    return [_shape_fb_comment(c) for c in data.get("data", [])]
+
+
+@mcp.tool(annotations=READ)
+async def fb_find_unanswered_comments(posts_to_check: int = 10) -> list[dict]:
+    """Comments from other people on recent Facebook Page posts that the Page has not replied to yet."""
+    posts_to_check = max(1, min(int(posts_to_check), 25))
+    page = await _page_id()
+    out: list[dict] = []
+    for p in await fb_get_page_posts(posts_to_check):
+        if not p.get("comments"):
+            continue
+        for c in await fb_get_post_comments(p["post_id"], 100):
+            if c["from_id"] == page:
+                continue
+            if any(r["from_id"] == page for r in c["replies"]):
+                continue
+            c["post_link"] = p.get("link")
+            c["post_text_start"] = (p.get("text") or "")[:120]
+            out.append(c)
+    return out
+
+
+@mcp.tool(annotations=SEND)
+async def fb_reply_to_comment(comment_id: str, message: str) -> dict:
+    """POSTS A PUBLIC REPLY as the Facebook Page. Only call after the account owner has approved this exact
+    wording in the conversation. If sending is switched off on the server, the draft comes back unsent."""
+    message = message.strip()
+    if not message:
+        raise GraphError("The reply is empty.")
+    if not _sending_allowed():
+        return {"sent": False, "reason": "Sending is switched off on the server (ALLOW_SENDING).", "draft": message}
+    data = await graph("POST", f"{comment_id}/comments", {"message": message})
+    return {"sent": True, "reply_id": data.get("id"), "text": message}
+
+
+_FB_INSIGHT_METRICS = [
+    "page_impressions_unique",
+    "page_post_engagements",
+    "page_views_total",
+    "page_daily_follows_unique",
+    "page_daily_unfollows_unique",
+]
+
+
+@mcp.tool(annotations=READ)
+async def fb_get_page_insights(days: int = 7) -> dict:
+    """Facebook Page totals over the last `days` days (1-30): people reached, post engagements, Page views,
+    new follows and unfollows. A number Meta no longer provides is listed under "unavailable"."""
+    days = max(1, min(int(days), 30))
+    until = datetime.now(timezone.utc)
+    since = until - timedelta(days=days)
+    page = await _page_id()
+    out: dict[str, Any] = {"days": days}
+    unavailable = []
+    for metric in _FB_INSIGHT_METRICS:
+        try:
+            data = await graph(
+                "GET", f"{page}/insights",
+                {"metric": metric, "period": "day", "since": int(since.timestamp()), "until": int(until.timestamp())},
+            )
+        except GraphError:
+            unavailable.append(metric)
+            continue
+        total = 0
+        for item in data.get("data", []):
+            for v in item.get("values", []):
+                if isinstance(v.get("value"), (int, float)):
+                    total += v["value"]
+        out[metric] = total
+    if unavailable:
+        out["unavailable"] = unavailable
+    return out
+
+
+@mcp.tool(annotations=SEND)
+async def fb_publish_post(message: str, link: str = "", image_url: str = "") -> dict:
+    """PUBLISHES A POST to the Facebook Page, publicly and straight away. First show the account owner the exact
+    text (and image or link) in the conversation, and only call this after she says yes. Optional: one link, or
+    one public https image link (not both). If publishing is switched off on the server, nothing is published."""
+    message = message.strip()
+    if not message:
+        raise GraphError("The post text is empty.")
+    if link and image_url:
+        raise GraphError("Use a link or an image, not both.")
+    for u in (link, image_url):
+        if u and not u.startswith("https://"):
+            raise GraphError("Links must start with https://")
+    if not _publishing_allowed():
+        return {"published": False, "reason": "Publishing is switched off on the server (ALLOW_PUBLISHING).",
+                "draft": {"text": message, "link": link or None, "image_url": image_url or None}}
+    page = await _page_id()
+    if image_url:
+        data = await graph("POST", f"{page}/photos", {"url": image_url, "caption": message})
+        post_id = data.get("post_id") or data.get("id")
+    else:
+        params = {"message": message}
+        if link:
+            params["link"] = link
+        data = await graph("POST", f"{page}/feed", params)
+        post_id = data.get("id")
+    permalink = None
+    if post_id:
+        try:
+            permalink = (await graph("GET", post_id, {"fields": "permalink_url"})).get("permalink_url")
+        except GraphError:
+            pass
+    return {"published": True, "post_id": post_id, "link": permalink}
+
+
+@mcp.tool(annotations=READ)
+async def fb_list_messenger_conversations(limit: int = 20) -> list[dict]:
+    """Recent Facebook Messenger conversations with the Page, with the latest few messages."""
+    limit = max(1, min(int(limit), 50))
+    page = await _page_id()
+    data = await graph(
+        "GET",
+        f"{page}/conversations",
+        {"fields": "id,updated_time,participants,messages.limit(3){id,message,from,created_time}", "limit": limit},
+    )
+    out = []
+    for conv in data.get("data", []):
+        out.append({
+            "conversation_id": conv.get("id"),
+            "with": [
+                {"name": p.get("name"), "id": p.get("id")}
+                for p in (conv.get("participants") or {}).get("data", []) if p.get("id") != page
+            ],
+            "updated": conv.get("updated_time"),
+            "latest_messages": [
+                {"from": (m.get("from") or {}).get("name"), "from_id": (m.get("from") or {}).get("id"),
+                 "text": m.get("message"), "when": m.get("created_time")}
+                for m in (conv.get("messages") or {}).get("data", [])
+            ],
+        })
+    return out
+
+
+@mcp.tool(annotations=SEND)
+async def fb_send_messenger_reply(recipient_id: str, message: str) -> dict:
+    """SENDS A MESSENGER REPLY as the Page to someone who messaged first (Meta allows replies within
+    24 hours of their last message). Use get_dm_conversation to read a thread and find the person's id. Only call
+    after the account owner has approved this exact wording. If sending is switched off on the server, the draft comes back unsent."""
+    message = message.strip()
+    if not message:
+        raise GraphError("The message is empty.")
+    if not _sending_allowed():
+        return {"sent": False, "reason": "Sending is switched off on the server (ALLOW_SENDING).", "draft": message}
+    data = await graph(
+        "POST",
+        f"{await _page_id()}/messages",
         json={"recipient": {"id": recipient_id}, "message": {"text": message}, "messaging_type": "RESPONSE"},
     )
     return {"sent": True, "message_id": data.get("message_id"), "text": message}
