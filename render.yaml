@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: instagram-claude-connector
+    runtime: python
+    plan: starter          # the free plan sleeps, and Claude gives up waiting for it to wake
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: IG_ACCESS_TOKEN
+        sync: false        # paste your Page token when Render asks
+      - key: MCP_SECRET
+        generateValue: true   # Render makes a random password for you
+      - key: ALLOW_SENDING
+        value: "false"     # change to "true" when you want Claude to be able to send replies
+      - key: ALLOW_PUBLISHING
+        value: "false"     # change to "true" when you want Claude to be able to publish posts
+      - key: PYTHON_VERSION
+        value: "3.13.4"
